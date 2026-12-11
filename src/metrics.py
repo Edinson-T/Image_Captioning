@@ -1,0 +1,43 @@
+"""Corpus BLEU, CIDEr and multi-reference BERTScore."""
+import json
+import os
+from pathlib import Path
+import sys
+
+_ROOT = Path(__file__).resolve().parent.parent
+_DEPS = _ROOT / '.deps'
+if _DEPS.is_dir() and str(_DEPS) not in sys.path:
+    sys.path.insert(0, str(_DEPS))
+if (_ROOT / '.cache' / 'hf').is_dir():
+    os.environ['HF_HOME'] = str(_ROOT / '.cache' / 'hf')
+
+
+
+def _atomic_json(data, path):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(data, indent=2), encoding='utf-8')
+    temporary.replace(path)
+
+
+def score(directory, device):
+    from bert_score import BERTScorer
+    from pycocoevalcap.bleu.bleu import Bleu
+    from pycocoevalcap.cider.cider import Cider
+
+    predictions = json.loads((directory / 'predictions.json').read_text(encoding='utf-8'))
+    refs = {row['image']: row['references'] for row in predictions}
+    hyps = {row['image']: [row['caption']] for row in predictions}
+    bleu, _ = Bleu(4).compute_score(refs, hyps, verbose=0)
+    cider, cider_per_image = Cider().compute_score(refs, hyps)
+    scorer = BERTScorer(model_type='distilbert-base-uncased', num_layers=5,
+                        device=str(device), lang='en')
+    _, _, f1 = scorer.score([row['caption'] for row in predictions],
+                            [row['references'] for row in predictions], batch_size=32)
+    values = {f'BLEU-{i}': float(value) for i, value in enumerate(bleu, 1)}
+    values.update(CIDEr=float(cider), BERTScore=float(f1.mean()),
+                  bertscore_config=scorer.hash, images=len(predictions))
+    for row, local_cider, local_f1 in zip(predictions, cider_per_image, f1.tolist()):
+        row.update(CIDEr=float(local_cider), BERTScore=local_f1)
+    _atomic_json(values, directory / 'metrics.json')
+    _atomic_json(predictions, directory / 'scored_predictions.json')
+    print(values, flush=True)

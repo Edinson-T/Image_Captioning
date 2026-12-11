@@ -1,0 +1,6 @@
+torch>=2.4
+torchvision>=0.19
+Pillow>=10
+transformers>=4.48,<5
+bert-score==0.3.13
+pycocoevalcap==1.2
