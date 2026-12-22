@@ -1,5 +1,6 @@
-data/
-results/
+data/*
+!data/dataset_flickr8k.json
+results/**/*.pt
 .deps/
 .cache/
 __pycache__/

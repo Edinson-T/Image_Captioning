@@ -1,0 +1,10 @@
+{
+  "BLEU-1": 0.43121674352604245,
+  "BLEU-2": 0.24648655877816897,
+  "BLEU-3": 0.1323002034333379,
+  "BLEU-4": 0.07807168593475348,
+  "CIDEr": 0.13272061295647394,
+  "BERTScore": 0.8126481771469116,
+  "bertscore_config": "distilbert-base-uncased_L5_no-idf_version=0.3.12(hug_trans=4.57.6)",
+  "images": 1000
+}
