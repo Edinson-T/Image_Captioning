@@ -63,6 +63,8 @@ At a high level, the encoder turns an image into a list of visual feature vector
 ### Built Completely From Scratch (`src/model.py`)
 Neither the ViT encoder nor the Transformer decoder uses `nn.Transformer`, `nn.MultiheadAttention`, or `F.scaled_dot_product_attention`. Every core building block is written directly with basic PyTorch layers (`nn.Linear`, `nn.Conv2d`, `nn.LayerNorm`, `nn.Embedding`, `nn.Dropout`, `nn.GELU`) and tensor math:
 
+![ViT + Transformer Decoder](figures/transformer_architecture.png)
+
 - **Vision Transformer (`VisionTransformer`)**:
   - Splits a `224 × 224` image into non-overlapping `16 × 16` patches using a single strided convolution (`14 × 14 = 196` visual tokens; `7 × 7 = 49` tokens for `vit32`).
   - Adds a learned positional embedding to each patch so the model knows where every patch sits in the image.
@@ -165,10 +167,11 @@ Each model generates 1 caption per unseen test image (1,000 images total), which
 │   ├── model.py         # From-scratch Attention, Transformer Block, ViT, Decoder, and FrozenVision
 │   └── metrics.py       # Computes BLEU-1..4, CIDEr, and multi-reference BERTScore F1
 ├── figures/
-│   ├── architecture.png          # High-level ViT + Cross-Attention Decoder architecture diagram
-│   ├── train_val_loss.png        # Train & validation loss curves with early-stopping checkpoints
-│   ├── metrics_comparison.png    # Test-set comparison across all 6 evaluation metrics
-│   └── qualitative_examples.png  # Real test photos with ground-truth and model-generated captions
+│   ├── architecture.png              # High-level end-to-end captioning pipeline diagram
+│   ├── transformer_architecture.png  # Detailed 3-block Pre-LN ViT Encoder + Decoder diagram
+│   ├── train_val_loss.png            # Train & validation loss curves with early-stopping checkpoints
+│   ├── metrics_comparison.png        # Test-set comparison across all 6 evaluation metrics
+│   └── qualitative_examples.png      # Real test photos with ground-truth and model-generated captions
 ├── data/
 │   ├── Flicker8k_Dataset/        # 8,000 Flickr8k JPEG images
 │   └── dataset_flickr8k.json     # Karpathy split annotations

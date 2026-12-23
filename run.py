@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 import sys
 
+# Prefer local .deps/ packages and .cache/ model weights if present
 _ROOT = Path(__file__).resolve().parent
 _DEPS = _ROOT / '.deps'
 if _DEPS.is_dir() and str(_DEPS) not in sys.path:
@@ -24,13 +25,17 @@ from src.data import Images, collate, load_split, vocabulary
 from src.model import CaptionModel
 
 
+# Five required experiments: variant -> (encoder_kind, patch_size, captions_per_image)
 VARIANTS = {
-    'vit16': ('vit', 16, None), 'single': ('vit', 16, 1),
-    'vit32': ('vit', 32, None), 'efficientnet': ('efficientnet', 16, None),
-    'clip': ('clip', 16, None),
+    'vit16': ('vit', 16, None),          # Main model: scratch ViT 16x16, all 5 captions
+    'single': ('vit', 16, 1),            # Baseline 1: scratch ViT 16x16, 1 caption per image
+    'vit32': ('vit', 32, None),          # Baseline 2: scratch ViT 32x32, all 5 captions
+    'efficientnet': ('efficientnet', 16, None),  # Baseline 3: frozen EfficientNetV2-S
+    'clip': ('clip', 16, None),                  # Baseline 4: frozen CLIP ViT-B/32
 }
 
 
+''' Save checkpoint/JSON atomically via a temp file to avoid corruption on interruption. '''
 def save(checkpoint, path):
     temporary = path.with_suffix('.tmp')
     torch.save(checkpoint, temporary)
@@ -43,6 +48,7 @@ def atomic_json(data, path):
     temporary.replace(path)
 
 
+''' Build a deterministic DataLoader (persistent_workers avoids Windows spawn overhead). '''
 def loader(args, records, model, vocab, captions=None, training=False, epoch=0,
            persistent=False):
     dataset = Images(args.images, records, model.transform, vocab, model.length,
@@ -54,6 +60,7 @@ def loader(args, records, model, vocab, captions=None, training=False, epoch=0,
                       persistent_workers=persistent and args.workers > 0)
 
 
+''' Run one epoch of teacher-forced cross-entropy (training if optimizer is given, else eval). '''
 def loss_epoch(model, batches, device, optimizer=None, scaler=None, smoke=False):
     training = optimizer is not None
     model.train(training)
@@ -63,12 +70,13 @@ def loss_epoch(model, batches, device, optimizer=None, scaler=None, smoke=False)
             images = images.to(device, non_blocking=True)
             tokens = tokens.to(device, non_blocking=True)
             owners = owners.to(device, non_blocking=True)
+            # Teacher forcing: input = tokens[:, :-1] (<bos>...w_n), target = tokens[:, 1:] (w_1...<eos>)
             target = tokens[:, 1:]
-            count = target.ne(0).sum()
+            count = target.ne(0).sum()  # Number of non-pad target tokens
             if training:
                 optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device.type, enabled=device.type == 'cuda'):
-                logits = model(images, tokens[:, :-1], owners)
+                logits = model(images, tokens[:, :-1], owners)  # [B_cap, S-1, vocab_size]
                 loss = F.cross_entropy(logits.flatten(0, 1), target.flatten(),
                                        ignore_index=0, reduction='sum')
             if training:
@@ -81,9 +89,10 @@ def loss_epoch(model, batches, device, optimizer=None, scaler=None, smoke=False)
             total_tokens += count.item()
             if smoke:
                 break
-    return total_loss / total_tokens
+    return total_loss / total_tokens  # Mean cross-entropy per non-pad token
 
 
+''' Reconstruct early-stopping best val_loss and consecutive stale epochs from history. '''
 def early_stopping_state(history, min_delta):
     best = float('inf')
     stale = 0
@@ -96,11 +105,14 @@ def early_stopping_state(history, min_delta):
     return best, stale
 
 
+''' Train a model variant with checkpoint resume, best-val selection, and early stopping. '''
 def train(args, splits, directory):
     kind, patch, captions = VARIANTS[args.variant]
     train_records = splits['train']
     if captions is None and any(len(refs) < 3 for _, refs in train_records):
         raise ValueError('The training split must supply at least three captions per image')
+
+    # 1. Build shared training-only vocabulary and initialize model + AdamW + AMP scaler
     vocab = vocabulary(train_records)
     config = dict(kind=kind, patch=patch)
     if args.smoke:
@@ -109,6 +121,8 @@ def train(args, splits, directory):
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad),
                                   lr=args.lr, weight_decay=.05)
     scaler = torch.amp.GradScaler('cuda', enabled=args.device.type == 'cuda')
+
+    # 2. Resume from last.pt if it exists and matches current settings
     history = []
     best = float('inf')
     latest = directory / 'last.pt'
@@ -123,11 +137,15 @@ def train(args, splits, directory):
         optimizer.load_state_dict(state['optimizer'])
         scaler.load_state_dict(state['scaler'])
         history, best = state['history'], state['best']
+
+    # 3. Check if early stopping was already reached in a previous run
     es_best, stale = early_stopping_state(history, args.min_delta)
     if args.patience > 0 and stale >= args.patience:
         print(f'Early stopping already satisfied at epoch {len(history)} '
               f'(best val_loss={best:.4f})', flush=True)
         return
+
+    # 4. Main training loop with persistent DataLoader workers
     validation = loader(args, splits['val'], model, vocab, persistent=True)
     batches = loader(args, train_records, model, vocab, captions, True,
                      epoch=len(history) + 1, persistent=True)
@@ -141,6 +159,8 @@ def train(args, splits, directory):
         row = dict(epoch=epoch, train_loss=train_loss, val_loss=val_loss)
         history.append(row)
         print(row, flush=True)
+
+        # Track best checkpoint (strictly lowest val_loss) and early-stopping patience
         improved = val_loss < best
         best = min(best, val_loss)
         if val_loss < es_best - args.min_delta:
@@ -162,6 +182,7 @@ def train(args, splits, directory):
             break
 
 
+''' Load best.pt and generate greedy captions for all held-out test images. '''
 @torch.no_grad()
 def predict(args, splits, directory):
     state = torch.load(directory / 'best.pt', map_location='cpu', weights_only=True)
@@ -173,20 +194,22 @@ def predict(args, splits, directory):
     atomic_json(predict_rows(args, model, vocab, splits['test']), directory / 'predictions.json')
 
 
+''' Decode token IDs back to space-joined caption strings (stripping <bos> and <eos>). '''
 @torch.no_grad()
 def predict_rows(args, model, vocab, records):
     model.eval()
     results = []
     for images, _, _, names, refs in loader(args, records, model, vocab):
         for sequence, name, references in zip(model.generate(images.to(args.device)), names, refs):
-            end = sequence.index(2) if 2 in sequence else len(sequence)
-            caption = ' '.join(vocab[i] for i in sequence[1:end])
+            end = sequence.index(2) if 2 in sequence else len(sequence)  # Stop at first <eos> (id 2)
+            caption = ' '.join(vocab[i] for i in sequence[1:end])        # Skip <bos> at index 0
             results.append(dict(image=name, caption=caption, references=references))
         if args.smoke:
             break
     return results
 
 
+''' CLI entry point: run train, predict, score, or all stages in sequence. '''
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['train', 'predict', 'score', 'all'])
